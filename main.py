@@ -1,5 +1,5 @@
 """
-Wispr-lite: push-to-talk local voice dictation, running as a background
+GhostType (Wispr-lite): push-to-talk local voice dictation, running as a background
 tray app. Hold the hotkey combo, speak, release either key — the
 transcript is pasted into whatever app currently has focus. Runs fully
 offline once models are cached.
@@ -22,12 +22,14 @@ from PIL import Image, ImageDraw  # noqa: E402
 from recorder import AudioRecorder  # noqa: E402
 from transcriber import Transcriber  # noqa: E402
 from paste import paste_text  # noqa: E402
+from cleanup import clean_transcript  # noqa: E402
+import sounds  # noqa: E402
 
 # ------------- logging (there's no console when run via pythonw.exe) -----
 # print() would error or silently vanish with no console attached, so
 # route stdout/stderr to a log file instead. Check this file if
 # something seems wrong and you can't see a terminal.
-LOG_PATH = os.path.join(os.path.expanduser("~"), "wispr-lite.log")
+LOG_PATH = os.path.join(os.path.expanduser("~"), "ghosttype.log")
 if sys.stdout is None or not hasattr(sys.stdout, "write"):
     _log_file = open(LOG_PATH, "a", buffering=1, encoding="utf-8")
     sys.stdout = _log_file
@@ -38,6 +40,10 @@ if sys.stdout is None or not hasattr(sys.stdout, "write"):
 MODEL_SIZE = "distil-medium.en"
 DEVICE = "cpu"
 COMPUTE_TYPE = "int8"
+
+MIN_RECORDING_SECONDS = 0.4   # ignore accidental taps shorter than this
+CLEAN_TRANSCRIPT = True       # strip fillers ("um", "uh"), fix caps/spacing
+SOUND_CUES = True             # short beep on record start / stop
 
 # Hold Ctrl + Windows together to record, release either to stop.
 COMBO_VARIANTS = {
@@ -81,16 +87,33 @@ def _canonical(key):
     return None
 
 
+def _cue(fn):
+    if SOUND_CUES:
+        fn()
+
+
 def _handle_release():
-    audio = recorder.stop()
-    print("[main] transcribing...")
-    text = transcriber.transcribe(audio) if transcriber else ""
-    if text:
-        print(f"[main] > {text}")
-        paste_text(text)
-    else:
-        print("[main] (no speech detected)")
-    _set_tray(_IMG_IDLE, "Wispr-lite (idle)")
+    try:
+        audio = recorder.stop()
+        _cue(sounds.stop_cue)
+        if audio.size < MIN_RECORDING_SECONDS * recorder.SAMPLE_RATE:
+            print("[main] (too short, ignored)")
+            return
+        _set_tray(_IMG_LOADING, "GhostType (transcribing...)")
+        print("[main] transcribing...")
+        text = transcriber.transcribe(audio) if transcriber else ""
+        if CLEAN_TRANSCRIPT:
+            text = clean_transcript(text)
+        if text:
+            print(f"[main] > {text}")
+            paste_text(text)
+        else:
+            print("[main] (no speech detected)")
+    except Exception as e:  # never leave the tray stuck on "recording"
+        print(f"[main] error: {e!r}")
+        _cue(sounds.error_cue)
+    finally:
+        _set_tray(_IMG_IDLE, "GhostType (idle)")
 
 
 def on_press(key):
@@ -105,7 +128,8 @@ def on_press(key):
                 _active = True
                 print("[main] recording...")
                 recorder.start()
-                _set_tray(_IMG_RECORDING, "Wispr-lite (recording...)")
+                _cue(sounds.start_cue)
+                _set_tray(_IMG_RECORDING, "GhostType (recording...)")
 
 
 def on_release(key):
@@ -124,10 +148,15 @@ def _load_model_then_listen():
     print(f"[main] loading model '{MODEL_SIZE}'...")
     transcriber = Transcriber(model_size=MODEL_SIZE, device=DEVICE, compute_type=COMPUTE_TYPE)
     print("[main] model ready")
-    _set_tray(_IMG_IDLE, "Wispr-lite (idle)")
+    _set_tray(_IMG_IDLE, "GhostType (idle)")
 
     listener = keyboard.Listener(on_press=on_press, on_release=on_release)
     listener.start()
+
+
+def _toggle_cleanup(icon, item):
+    global CLEAN_TRANSCRIPT
+    CLEAN_TRANSCRIPT = not CLEAN_TRANSCRIPT
 
 
 def _quit(icon, item):
@@ -141,10 +170,17 @@ def _quit(icon, item):
 def main():
     global _tray_icon
     _tray_icon = pystray.Icon(
-        "wispr-lite",
+        "ghosttype",
         _IMG_LOADING,
-        "Wispr-lite (loading model...)",
-        menu=pystray.Menu(pystray.MenuItem("Quit", _quit)),
+        "GhostType (loading model...)",
+        menu=pystray.Menu(
+            pystray.MenuItem(
+                "Clean up filler words",
+                _toggle_cleanup,
+                checked=lambda item: CLEAN_TRANSCRIPT,
+            ),
+            pystray.MenuItem("Quit", _quit),
+        ),
     )
     threading.Thread(target=_load_model_then_listen, daemon=True).start()
     _tray_icon.run()  # blocks here until Quit is clicked; hold Ctrl+Win anytime to dictate

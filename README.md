@@ -1,86 +1,83 @@
-# Wispr-lite
+# GhostType
 
-Push-to-talk, fully offline voice dictation. Hold a hotkey, speak, release —
-your words get transcribed locally (faster-whisper) and pasted into whatever
-app currently has focus.
+Push-to-talk, fully offline voice dictation for the system tray. Hold
+**Ctrl + Win**, speak, release — your words are transcribed locally with
+[faster-whisper](https://github.com/SYSTRAN/faster-whisper) and pasted into whatever app has focus.
 
-## 1. Install
+## Features
+
+- **Local & private** – speech-to-text runs on your machine; no audio leaves it.
+- **Tray app** – amber = loading model, blue = idle, red = recording/transcribing.
+- **No clipped first word** – one always-on mic stream with a 0.3 s pre-roll.
+- **Transcript cleanup** – removes "um/uh", stutter repeats, fixes caps/spacing (toggle from the tray menu).
+- **Sound cues** on record start/stop (Windows).
+- **Clipboard-safe paste** – your previous clipboard contents are restored.
+- **Autostart on login** (Windows) via `install_autostart.py`.
+
+## Install
 
 ```bash
-python3 -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
+python -m venv venv
+venv\Scripts\activate            # macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-The first time you run it, faster-whisper will download the model weights
-(a few hundred MB for "small") — that step needs internet once, then it's
-fully offline.
+The first run downloads the model weights once (needs internet); after that it works offline.
+Set `OFFLINE_ONLY = True` in `main.py` to enforce that.
 
-## 2. Run
+## Run
 
 ```bash
-python3 main.py
+python main.py          # or pythonw main.py on Windows for no console window
 ```
 
-Hold **F9**, speak, release — the transcript gets pasted wherever your
-cursor/focus is. Ctrl+C in the terminal to quit.
+Wait for the tray icon to turn blue, then hold **Ctrl + Win**, speak, release.
+Logs go to `~/ghosttype.log` when there is no console. Quit from the tray menu.
 
-Change the hotkey, model size, or device (cpu/cuda) at the top of `main.py`.
+### Start on login (Windows)
 
-## 3. OS-specific setup
+```bash
+python install_autostart.py            # install
+python install_autostart.py --remove   # uninstall
+```
 
-### macOS
-- On first run, macOS will need you to grant:
-  - **Microphone** access
-  - **Accessibility** access (for the paste keystroke)
-  - **Input Monitoring** access (for the global hotkey to work outside the
-    terminal app)
-- Grant these to your terminal app (or the built binary if you package it)
-  in System Settings → Privacy & Security.
+## Configuration (top of `main.py`)
 
-### Windows
-- Works out of the box. If the app you're pasting into is running as
-  Administrator, run this script as Administrator too (Windows blocks
-  simulated input from a lower-privilege process into an elevated one).
+| Setting | Default | Notes |
+|---|---|---|
+| `MODEL_SIZE` | `distil-medium.en` | `tiny`/`base`/`small`/`medium`/`large-v3`, or a distil model |
+| `DEVICE` / `COMPUTE_TYPE` | `cpu` / `int8` | use `cuda` / `float16` on an NVIDIA GPU |
+| `COMBO_VARIANTS` / `REQUIRED` | Ctrl + Win | any `pynput` keys |
+| `MIN_RECORDING_SECONDS` | `0.4` | shorter taps are ignored |
+| `CLEAN_TRANSCRIPT` | `True` | also toggleable in the tray |
+| `SOUND_CUES` | `True` | |
 
-### Linux
-- **X11**: works out of the box.
-- **Wayland**: X11 input-simulation tools don't work here by design. Install
-  `ydotool` and make sure the `ydotoold` daemon is running — `paste.py`
-  automatically switches to it when it detects a Wayland session. If
-  `ydotool` isn't installed, you'll see a clear message telling you to
-  install it (or switch to an X11 session).
+Run `python test_hotkey.py` to see exactly how your keyboard reports a key before binding to it —
+laptop F-keys are often media keys, and left/right Ctrl can be indistinguishable.
 
-## 4. Tuning
+## Platform notes
 
-- **Model size** (`main.py` → `MODEL_SIZE`): `tiny`/`base` = fastest, less
-  accurate. `small` = good default. `medium`/`large-v3` = most accurate,
-  needs more compute — GPU (`DEVICE="cuda"`) recommended above `small`.
-- **Hotkey**: any `pynput.keyboard.Key` value. Default is `keyboard.Key.ctrl_r`
-  (right Ctrl). **Beware F1-F12 on laptops** — they're often hardware
-  media/system keys that never reach pynput as `Key.f9` etc. Run
-  `test_hotkey.py` and press your intended key to see what it actually
-  reports before binding to it.
-- **Language**: `transcriber.py` defaults to English (`language="en"`) for
-  speed/accuracy; set to `None` for auto-detection.
+- **Windows** – works out of the box. If the target app runs as Administrator, run GhostType elevated too.
+- **macOS** – grant Microphone, Accessibility and Input Monitoring to your terminal/Python in
+  System Settings → Privacy & Security. (Replace the Win key in `COMBO_VARIANTS` with `Key.cmd`/`Key.alt`.)
+- **Linux** – X11 works directly. On Wayland install `ydotool` and run `ydotoold`; `paste.py` switches to it automatically.
 
-## 5. Natural next steps (not included yet)
+## Project layout
 
-- **Tray icon** instead of a terminal window (`pystray` + `Pillow`) so it
-  runs quietly in the background with a recording-state indicator.
-- **LLM cleanup pass** on the raw transcript (strip filler words, fix
-  punctuation/formatting) before pasting — this is a big part of why tools
-  like Wispr Flow feel polished. Can be a local small model or an API call.
-- **Auto-start on login** (LaunchAgent on macOS, Task Scheduler on Windows,
-  systemd user service on Linux).
-- **Sound cue** on record start/stop so you don't have to watch the terminal.
+```
+main.py         tray app, hotkey handling, orchestration
+recorder.py     always-on mic stream with pre-roll buffer
+transcriber.py  faster-whisper wrapper
+cleanup.py      rule-based transcript tidy-up
+paste.py        clipboard + simulated paste (Windows/macOS/X11/Wayland)
+sounds.py       start/stop beeps
+install_autostart.py  Windows login startup
+tests/          pytest tests for cleanup (pip install -r requirements-dev.txt; pytest)
+```
 
 ## How it works
 
 ```
-hold F9 → AudioRecorder captures mic (16kHz mono)
-release F9 → faster-whisper transcribes the buffered audio
-           → result copied to clipboard
-           → simulated Cmd/Ctrl+V pastes it into the focused app
-           → original clipboard contents restored
+hold Ctrl+Win → recorder marks start (+0.3 s pre-roll)
+release       → audio slice → faster-whisper → cleanup → clipboard → Ctrl/Cmd+V → clipboard restored
 ```
