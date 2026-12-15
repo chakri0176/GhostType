@@ -4,3 +4,6 @@ venv/
 .venv/
 .pytest_cache/
 *.log
+build/
+dist/
+*.spec
